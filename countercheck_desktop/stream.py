@@ -14,7 +14,7 @@ PARTIAL_SECONDS=.6
 class Session:
     def __init__(self, engine, emit):
         self.engine, self.emit = engine, emit
-        self.queue = asyncio.Queue(maxsize=80)  
+        self.queue = asyncio.Queue(maxsize=80)
         self.vad = webrtcvad.Vad(1)
         self.buffer = []
         self.buffer_size = 0
@@ -116,7 +116,7 @@ class Session:
         completed = time.perf_counter()
         self.compute_seconds += completed-started
         if epoch != self.epoch:
-            return  
+            return
         first = None
         if result["text"] and self.first_partial_at is None:
             self.first_partial_at = completed

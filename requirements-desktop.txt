@@ -1,2 +1,0 @@
--r requirements-whisper.txt
-sounddevice>=0.5,<1

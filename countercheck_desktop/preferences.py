@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from countercheck_web.settings import ROOT
+from countercheck_desktop.settings import ROOT
 
 PREFERENCES = ROOT / 'output/desktop_settings.json'
 

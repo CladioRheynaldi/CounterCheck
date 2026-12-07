@@ -7,7 +7,7 @@ import logging
 import gc
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from countercheck_web.settings import MENU, CHECKPOINTS, REPORTS
+from countercheck_desktop.settings import MENU, CHECKPOINTS, REPORTS
 from .audio import AudioWorker
 from .preferences import read_preferences, select_microphone, save_microphone
 
@@ -212,7 +212,7 @@ class CounterCheckDesktop:
             try:
                 logging.info('Loading local model %s', name)
                 self.emit(dict(type='loading_stage', text='Loading '+name+': importing ASR libraries…'))
-                from countercheck_web.engine import WhisperEngine
+                from countercheck_desktop.engine import WhisperEngine
                 engine = WhisperEngine(name)
                 logging.info('Model ready: %s on %s', name, engine.device)
                 self.emit(dict(type='ready', engine=engine, name=name))
@@ -571,7 +571,7 @@ class CounterCheckDesktop:
 
 
 def main():
-    from countercheck_web.settings import ROOT
+    from countercheck_desktop.settings import ROOT
     log = ROOT / 'output/desktop.log'
     log.parent.mkdir(parents=True, exist_ok=True)
     from logging.handlers import RotatingFileHandler
