@@ -13,6 +13,8 @@ class AudioWorker:
         self.stop_event = threading.Event()
         self.loop = self.session = None
         self.thread = None
+        self.last_level_at = 0.0
+        self.audio_seconds = 0.0
 
     def start(self, device=None, path=None):
         self.thread = threading.Thread(target=self._run, args=(device, path), daemon=True)
@@ -90,5 +92,13 @@ class AudioWorker:
                     pass
 
     def _push(self, audio):
+        self.audio_seconds += len(audio) / RATE
+        now = time.perf_counter()
+        if now-self.last_level_at >= .25:
+            self.last_level_at = now
+            values = np.nan_to_num(audio)
+            rms = float(np.sqrt(np.mean(values.astype(np.float64)**2))) if len(values) else 0.0
+            self.emit(dict(type='audio_level', rms=rms, peak=float(np.max(np.abs(values))) if len(values) else 0.0,
+                           dbfs=float(20*np.log10(max(rms, 1e-10))), audio_seconds=self.audio_seconds))
         if not self.session.push(audio, time.perf_counter()*1000):
             self.emit(dict(type='audio_loss', text='Audio processing fell behind. Start a new order and repeat.'))

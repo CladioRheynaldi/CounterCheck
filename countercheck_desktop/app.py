@@ -2,10 +2,14 @@ from datetime import datetime, timezone
 import json
 import queue
 import threading
+import time
+import logging
+import gc
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from countercheck_web.settings import MENU, CHECKPOINTS, REPORTS
 from .audio import AudioWorker
+from .preferences import read_preferences, select_microphone, save_microphone
 
 BG = '#f3f5ef'
 GREEN = '#173b32'
@@ -75,6 +79,10 @@ class CounterCheckDesktop:
         self.metrics = tk.StringVar(value='Response —   |   RTF —')
         self.reviewed = tk.BooleanVar()
         self.device = tk.StringVar()
+        self.input_status = tk.StringVar(value='Input meter: start the microphone to check sound.')
+        self.input_level = tk.DoubleVar(value=0)
+        self.low_input_since = None
+        self.loading_started = 0.0
         self.devices = {}
         self._build()
         self.search.trace_add('write', lambda *_: self.render())
@@ -115,6 +123,7 @@ class CounterCheckDesktop:
         ttk.Label(options, text='Microphone').pack(side='left', padx=(0, 8))
         self.device_select = ttk.Combobox(options, textvariable=self.device, state='readonly', width=43)
         self.device_select.pack(side='left')
+        self.device_select.bind('<<ComboboxSelected>>', lambda _: self.remember_microphone())
         ttk.Button(options, text='Refresh', command=self.refresh_devices).pack(side='left', padx=6)
         ttk.Label(options, text='Model').pack(side='left', padx=(20, 8))
         self.model_select = ttk.Combobox(options, textvariable=self.model, values=list(CHECKPOINTS), width=12, state='readonly')
@@ -122,6 +131,11 @@ class CounterCheckDesktop:
         self.model_select.bind('<<ComboboxSelected>>', lambda _: self.load_model())
         ttk.Label(options, textvariable=self.metrics, style='Small.TLabel').pack(side='right')
         self.refresh_devices()
+        input_bar = ttk.Frame(shell)
+        input_bar.pack(fill='x', pady=(0, 9))
+        ttk.Label(input_bar, text='Input level', style='Small.TLabel').pack(side='left', padx=(0, 10))
+        ttk.Progressbar(input_bar, variable=self.input_level, maximum=100, length=150).pack(side='left', padx=(0, 10))
+        ttk.Label(input_bar, textvariable=self.input_status, style='Small.TLabel').pack(side='left')
         heading = ttk.Frame(shell)
         heading.pack(fill='x', pady=(0, 8))
         ttk.Label(heading, text='Customer order', font=('Segoe UI', 18, 'bold')).pack(side='left')
@@ -141,7 +155,7 @@ class CounterCheckDesktop:
         self.edit_button.pack(side='left')
         table = ttk.Frame(shell)
         table.pack(fill='both', expand=True)
-        self.table = ttk.Treeview(table, columns=FIELDS, show='headings', selectmode='browse', height=4)
+        self.table = ttk.Treeview(table, columns=FIELDS, show='headings', selectmode='browse', height=3)
         widths = (155, 60, 105, 105, 135, 190, 135)
         for key, width in zip(FIELDS, widths):
             self.table.heading(key, text={'item':'Drink', 'quantity':'Qty', 'modifiers':'Extras'}.get(key, key.title()))
@@ -173,7 +187,7 @@ class CounterCheckDesktop:
         ttk.Label(shell, textvariable=self.partial, foreground='#177456', wraplength=1120).pack(fill='x')
         foot = ttk.Frame(shell)
         foot.pack(fill='x', pady=(8, 0))
-        ttk.Label(foot, text='Desktop 2026.11.26  ·  Recording continues across orders  ·  Audio is not saved', style='Small.TLabel').pack(side='left')
+        ttk.Label(foot, text='Desktop 2026.12.07  ·  Recording continues across orders  ·  Audio is not saved', style='Small.TLabel').pack(side='left')
         ttk.Button(foot, text='Menu choices', command=self.show_choices).pack(side='right')
         ttk.Button(foot, text='Experiments', command=self.show_experiments).pack(side='right', padx=8)
         self.controls()
@@ -189,15 +203,21 @@ class CounterCheckDesktop:
             return
         name = self.model.get()
         self.loading = True
+        self.loading_started = time.monotonic()
         self.engine = None
+        gc.collect()
         self.status.set('Loading '+name+'…')
         self.controls()
         def load():
             try:
+                logging.info('Loading local model %s', name)
+                self.emit(dict(type='loading_stage', text='Loading '+name+': importing ASR libraries…'))
                 from countercheck_web.engine import WhisperEngine
                 engine = WhisperEngine(name)
+                logging.info('Model ready: %s on %s', name, engine.device)
                 self.emit(dict(type='ready', engine=engine, name=name))
             except Exception as error:
+                logging.exception('Model loading failed')
                 self.emit(dict(type='model_error', text=str(error)))
         threading.Thread(target=load, daemon=True).start()
 
@@ -210,15 +230,24 @@ class CounterCheckDesktop:
                     self.devices[f'{index} · {device["name"]}'] = index
             self.device_select['values'] = list(self.devices)
             if self.device.get() not in self.devices:
-                self.device.set('System default microphone')
+                preferred = select_microphone(sd.query_devices(), read_preferences().get('microphone', {}))
+                self.device.set(next((label for label, index in self.devices.items() if index == preferred), 'System default microphone'))
         except Exception as error:
             self.notice.set(f'Microphone setup: {error}. Run setup_desktop.bat.')
+
+    def remember_microphone(self):
+        try:
+            import sounddevice as sd
+            index = self.devices.get(self.device.get())
+            save_microphone(sd.query_devices(index) if index is not None else None)
+        except Exception as error:
+            logging.warning('Could not save microphone preference: %s', error)
 
     def controls(self):
         ready = self.engine is not None and not self.loading and not self.closing
         self.start_button['state'] = 'normal' if ready and not self.running else 'disabled'
         self.stop_button['state'] = 'normal' if self.running and not self.closing else 'disabled'
-        self.model_select['state'] = 'readonly' if ready and not self.running else 'disabled'
+        self.model_select['state'] = 'readonly' if not (self.running or self.loading or self.closing) else 'disabled'
         self.device_select['state'] = 'readonly' if not self.running else 'disabled'
         valid = bool(self.items) and all(self.valid_item(item) for item in self.items)
         self.confirm_button['state'] = 'normal' if valid and self.reviewed.get() and not (self.confirmed or self.pending or self.lost or self.editor) else 'disabled'
@@ -237,6 +266,11 @@ class CounterCheckDesktop:
         if self.running or self.loading or self.engine is None or self.closing:
             return
         self.running = True
+        if path is None:
+            self.remember_microphone()
+        self.low_input_since = None
+        self.input_level.set(0)
+        self.input_status.set('Opening '+('audio file' if path else self.device.get())+'…')
         self.capture.set('Starting audio…')
         self.worker = AudioWorker(self.engine, self.emit, self.epoch)
         self.worker.start(device=self.devices.get(self.device.get()), path=path)
@@ -277,12 +311,25 @@ class CounterCheckDesktop:
         if kind == 'ready':
             self.engine, self.loading = event['engine'], False
             self.status.set(f'Whisper {event["name"]} · {self.engine.device.upper()} · offline')
+        elif kind == 'loading_stage':
+            self.status.set(event['text'])
         elif kind == 'model_error':
             self.loading = False
             self.status.set('Model unavailable')
             self.notice.set(event['text'])
         elif kind == 'capture_started':
             self.capture.set('● Listening continuously')
+            logging.info('Microphone opened: %s, sample rate %s', self.device.get(), event['sample_rate'])
+        elif kind == 'audio_level':
+            level = event['dbfs']
+            self.input_level.set(max(0, min(100, (level+60)/60*100)))
+            if level < -65:
+                if self.low_input_since is None:
+                    self.low_input_since = time.monotonic()
+                self.input_status.set('Very low input. Check microphone selection or mute.' if time.monotonic()-self.low_input_since >= 3 else f'Input {level:.0f} dBFS · waiting for speech')
+            else:
+                self.low_input_since = None
+                self.input_status.set(f'Sound detected · {level:.0f} dBFS · {event["audio_seconds"]:.1f} s received')
         elif kind in ('error', 'audio_loss'):
             self.lost = True
             self.notice.set(event['text'])
@@ -290,6 +337,8 @@ class CounterCheckDesktop:
             self.running = False
             self.capture.set('Microphone off')
             self.partial.set('')
+            self.input_level.set(0)
+            self.input_status.set('Microphone stopped')
         elif kind in ('partial', 'final') and event.get('epoch') == self.epoch:
             self.pending = kind == 'partial' and bool(event.get('text'))
             if event.get('text'):
@@ -325,13 +374,21 @@ class CounterCheckDesktop:
     def poll(self):
         if self.closed:
             return
-        for _ in range(100):
-            try:
-                event = self.events.get_nowait()
-            except queue.Empty:
-                break
-            self.receive(event)
-        self.root.after(80, self.poll)
+        try:
+            for _ in range(100):
+                try:
+                    event = self.events.get_nowait()
+                except queue.Empty:
+                    break
+                self.receive(event)
+            if self.loading and time.monotonic()-self.loading_started > 60:
+                self.notice.set('Model loading is taking longer than usual. Details: output/desktop.log. Avoid opening multiple copies.')
+        except Exception:
+            logging.exception('Desktop event update failed')
+            self.notice.set('A display update failed. Details are in output/desktop.log.')
+        finally:
+            if not self.closed:
+                self.root.after(80, self.poll)
 
     def render_transcript(self):
         self.transcript['state'] = 'normal'
@@ -514,6 +571,12 @@ class CounterCheckDesktop:
 
 
 def main():
+    from countercheck_web.settings import ROOT
+    log = ROOT / 'output/desktop.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    from logging.handlers import RotatingFileHandler
+    logging.basicConfig(level=logging.INFO, handlers=[RotatingFileHandler(log, maxBytes=1000000, backupCount=2, encoding='utf-8')],
+                        format='%(asctime)s %(levelname)s %(message)s')
     root = tk.Tk()
     try:
         CounterCheckDesktop(root)
